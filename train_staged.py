@@ -131,34 +131,47 @@ MODEL_REGISTRY: Dict[str, ModelSpec] = {
     ),
 }
 
-# Parameters recognized as standard RF-DETR .train() options
+# Parameters belonging to RF-DETR ModelConfig (passed to `ModelClass(...)`, NOT `.train(...)`)
+MODEL_INIT_KEYS = (
+    "resolution",
+    "gradient_checkpointing",
+    "device",
+)
+
+# Parameters recognized as standard RF-DETR TrainConfig / SegmentationTrainConfig `.train(...)` options
 STANDARD_TRAIN_KEYS = (
+    "accelerator",
+    "devices",
+    "amp_dtype",
     "batch_size",
     "grad_accum_steps",
     "lr",
     "lr_encoder",
-    "resolution",
+    "lr_scheduler",
+    "lr_scheduler_kwargs",
     "weight_decay",
     "warmup_epochs",
-    "lr_drop",
+    "drop_path",
     "early_stopping",
     "early_stopping_patience",
     "early_stopping_min_delta",
     "early_stopping_use_ema",
     "checkpoint_interval",
+    "eval_interval",
+    "run_test",
     "use_ema",
     "ema_decay",
     "num_workers",
+    "pin_memory",
+    "persistent_workers",
+    "prefetch_factor",
     "multi_scale",
     "expanded_scales",
-    "do_random_resize_via_padding",
-    "gradient_checkpointing",
     "tensorboard",
     "wandb",
     "project",
     "run",
     "seed",
-    "device",
 )
 
 BEST_CHECKPOINT_CANDIDATES = (
@@ -1123,12 +1136,14 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     f"[Staging -> Resume] Checkpoint: {resume_ckpt} -> target total={target_epochs} epoch"
                 )
 
-        # Instantiate model
+        # Instantiate model (ModelConfig keys go here, NOT into `.train(...)`)
         init_kwargs: Dict[str, Any] = {}
         if pretrain_weights is not None:
             init_kwargs["pretrain_weights"] = pretrain_weights
-        if st.get("resolution") is not None:
-            init_kwargs["resolution"] = st["resolution"]
+        for init_key in MODEL_INIT_KEYS:
+            val = st.get(init_key)
+            if val is not None:
+                init_kwargs[init_key] = val
 
         train_kwargs = build_train_kwargs(
             stage_cfg=st,
