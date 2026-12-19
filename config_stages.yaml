@@ -94,3 +94,20 @@ stages:
   #   - name: exp_100ep
   #     mode: fresh
   #     epochs: 100
+
+  # Catatan: Jika ingin GANTI DATASET antar stage (misal Stage 1 pakai Data A -> Stage 2 pakai Data B),
+  # tambahkan `dataset:` di masing-masing stage (bisa path `.zip`, folder ekstrak, atau dict lengkap):
+  #   - name: stage1_data_A
+  #     mode: fresh
+  #     epochs: 100
+  #     dataset:
+  #       zip_path: 'C:\Users\62896\Downloads\dataset_A.zip'
+  #       extract_dir: dataset_A
+  #   - name: stage2_data_B
+  #     mode: finetune   # pakai `finetune` untuk adaptasi bobot Data A ke Data B, atau `fresh` untuk mulai dari awal
+  #     epochs: 50
+  #     lr: 5.0e-5
+  #     dataset:
+  #       zip_path: 'C:\Users\62896\Downloads\dataset_B.zip'
+  #       extract_dir: dataset_B
+  #     # Shorthand juga didukung: `dataset: 'C:\path\ke\dataset_B.zip'` atau `dataset: 'C:\path\ke\folder_B'`

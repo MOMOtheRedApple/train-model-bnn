@@ -85,6 +85,31 @@ Anda bisa mencampur mode `fresh`, `finetune`, dan `resume` secara bebas pada tia
 python train_staged.py --config config_stages.yaml
 ```
 
+### E. Ganti Dataset Antar Stage (Data A → Data B)
+
+Anda bisa menentukan dataset berbeda untuk setiap stage di `config_stages.yaml` (baik file `.zip` maupun folder COCO yang sudah diekstrak):
+
+```yaml
+stages:
+  - name: stage1_data_A
+    mode: fresh
+    epochs: 100
+    lr: 1.0e-4
+    dataset:
+      zip_path: 'C:\Users\62896\Downloads\dataset_A.zip'
+      extract_dir: dataset_A
+
+  - name: stage2_data_B
+    mode: finetune   # atau `fresh` jika ingin mulai dari awal lagi di Data B
+    epochs: 50
+    lr: 5.0e-5
+    dataset:
+      zip_path: 'C:\Users\62896\Downloads\dataset_B.zip'
+      extract_dir: dataset_B
+```
+
+Atau versi singkat (*shorthand*): cukup tulis `dataset: 'C:\path\ke\dataset_B.zip'` (otomatis diekstrak ke `datasets/dataset_B/`) atau `dataset: 'C:\path\ke\folder_dataset_B'`.
+
 ## 3. Melanjutkan Pipeline yang Terhenti atau Menambah Stage Baru
 
 Setiap run menyimpan `pipeline_state.json` dan `resolved_config.yaml` di dalam `runs/<nama_run>/`. Jika PC mati di tengah jalan atau Anda ingin menambahkan Stage 3 di `config_stages.yaml`:

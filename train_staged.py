@@ -656,11 +656,125 @@ def build_train_kwargs(
     return kwargs
 
 
+def resolve_stage_dataset_spec(
+    stage_cfg: Dict[str, Any],
+    global_ds_spec: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Resolve dataset settings for a single stage, falling back to global dataset config.
+
+    Supported stage overrides:
+      - `dataset: "path/to/data_B.zip"` (auto-extracts to `datasets/<zip_stem>`)
+      - `dataset: "path/to/extracted_data_B"`
+      - `dataset_dir: "path/to/extracted_data_B"`
+      - `dataset: { zip_path: "...", extract_dir: "dataset_B", ensure_test_split: "mirror_valid" }`
+    """
+    ensure_default = global_ds_spec["ensure_test_split"]
+    force_default = global_ds_spec["force_extract"]
+
+    if stage_cfg.get("dataset") is None and stage_cfg.get("dataset_dir") is None:
+        return dict(global_ds_spec)
+
+    if stage_cfg.get("dataset") is not None:
+        ds = stage_cfg["dataset"]
+        if isinstance(ds, str):
+            ds_path = Path(ds)
+            if ds.lower().endswith(".zip"):
+                return {
+                    "zip_path": str(ds_path),
+                    "extract_dir": (Path("datasets") / ds_path.stem).resolve(),
+                    "ensure_test_split": ensure_default,
+                    "force_extract": force_default,
+                }
+            return {
+                "zip_path": None,
+                "extract_dir": ds_path.resolve(),
+                "ensure_test_split": ensure_default,
+                "force_extract": False,
+            }
+
+        if isinstance(ds, dict):
+            zip_p = ds.get("zip_path")
+            raw_ext = ds.get("extract_dir") or ds.get("dataset_dir")
+            if raw_ext is not None:
+                ext_dir = Path(raw_ext).resolve()
+            elif zip_p:
+                ext_dir = (Path("datasets") / Path(zip_p).stem).resolve()
+            else:
+                ext_dir = global_ds_spec["extract_dir"]
+            return {
+                "zip_path": str(zip_p) if zip_p else None,
+                "extract_dir": ext_dir,
+                "ensure_test_split": ds.get("ensure_test_split", ensure_default),
+                "force_extract": bool(ds.get("force_extract", force_default)),
+            }
+
+        raise ValueError(
+            f"Stage '{stage_cfg['name']}': format `dataset` tidak valid (harus string path atau dict)."
+        )
+
+    # Fallback: explicit `dataset_dir` string on stage
+    return {
+        "zip_path": None,
+        "extract_dir": Path(str(stage_cfg["dataset_dir"])).resolve(),
+        "ensure_test_split": ensure_default,
+        "force_extract": False,
+    }
+
+
+def prepare_or_describe_dataset(
+    ds_spec: Dict[str, Any],
+    model_spec: ModelSpec,
+    dry_run: bool,
+    extract_on_dry_run: bool,
+    cache: Dict[Tuple[str, str, str, bool], Tuple[Path, str]],
+) -> Tuple[Path, str]:
+    """Prepare (or validate in dry-run) a dataset once per unique spec using `cache`."""
+    zip_path = ds_spec.get("zip_path")
+    extract_dir: Path = ds_spec["extract_dir"]
+    ensure_test_mode: str = ds_spec["ensure_test_split"]
+    force_extract: bool = bool(ds_spec["force_extract"])
+
+    cache_key = (str(zip_path or ""), str(extract_dir), ensure_test_mode, force_extract)
+    if cache_key in cache:
+        return cache[cache_key]
+
+    if dry_run and not extract_on_dry_run:
+        existing_root = find_coco_root(extract_dir)
+        if existing_root is not None:
+            result = (existing_root, f"{existing_root} (sudah diekstrak)")
+        elif zip_path:
+            zip_file = Path(zip_path)
+            if not zip_file.is_file():
+                raise FileNotFoundError(f"File zip dataset tidak ditemukan: {zip_file}")
+            result = (extract_dir, f"{zip_file} -> akan diekstrak ke {extract_dir}")
+        else:
+            raise FileNotFoundError(
+                f"Dataset COCO (`train/_annotations.coco.json`) tidak ditemukan di: {extract_dir}"
+            )
+    else:
+        dataset_root, summary = prepare_dataset(
+            zip_path=zip_path,
+            extract_dir=extract_dir,
+            force_extract=force_extract,
+            ensure_test_split_mode=ensure_test_mode,
+        )
+        train_info = summary.get("train", {})
+        if model_spec.task == "segmentation" and not train_info.get("has_segmentation", False):
+            print(
+                f"[PERINGATAN] Anda memilih model Instance Segmentation, tetapi anotasi `segmentation` "
+                f"tidak ditemukan pada split train di {dataset_root}!"
+            )
+        result = (dataset_root, str(dataset_root))
+
+    cache[cache_key] = result
+    return result
+
+
 def print_pipeline_plan(
     run_dir: Path,
     model_spec: ModelSpec,
-    dataset_info_str: str,
     stages: List[Dict[str, Any]],
+    stage_dataset_descs: List[str],
     wandb_cfg: Dict[str, Any],
 ) -> None:
     print("\n" + "=" * 72)
@@ -668,7 +782,11 @@ def print_pipeline_plan(
     print("=" * 72)
     print(f"Run Directory : {run_dir}")
     print(f"Model         : {model_spec.key} ({model_spec.class_name}, task={model_spec.task})")
-    print(f"Dataset       : {dataset_info_str}")
+    unique_datasets = list(dict.fromkeys(stage_dataset_descs))
+    if len(unique_datasets) == 1:
+        print(f"Dataset       : {unique_datasets[0]}")
+    else:
+        print(f"Dataset       : Multi-dataset ({len(unique_datasets)} dataset berbeda antar stage)")
     if wandb_cfg.get("enabled"):
         entity_part = f", entity={wandb_cfg['entity']}" if wandb_cfg.get("entity") else ""
         print(
@@ -683,7 +801,7 @@ def print_pipeline_plan(
     simulated_total_epochs: Dict[str, int] = {}
     prev_name: Optional[str] = None
 
-    for idx, st in enumerate(stages, start=1):
+    for idx, (st, ds_desc) in enumerate(zip(stages, stage_dataset_descs), start=1):
         mode = st["mode"]
         epochs = st["epochs"]
         lr = st.get("lr", "default")
@@ -716,6 +834,7 @@ def print_pipeline_plan(
 
         print(f"  Stage {idx}: {st['name']}")
         print(f"    Mode       : {mode}")
+        print(f"    Dataset    : {ds_desc}")
         print(f"    Sumber     : {source_desc}")
         print(f"    Epochs     : {epoch_desc}")
         print(f"    Hyperparam : batch_size={bs}, grad_accum={ga}, lr={lr}, lr_encoder={lr_enc}, res={res}")
@@ -759,42 +878,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
     model_spec = resolve_model_spec(str(chosen_model_key))
     print(f"[Model] Dipilih: {model_spec.key} -> {model_spec.class_name} ({model_spec.task})")
 
-    # 2. Resolve dataset settings
-    ds_cfg = config.get("dataset") or {}
-    zip_path = args.zip_path or ds_cfg.get("zip_path") or DEFAULT_ZIP_PATH
-    extract_dir = Path(args.dataset_dir or ds_cfg.get("extract_dir") or DEFAULT_EXTRACT_DIR).resolve()
-    ensure_test_mode = ds_cfg.get("ensure_test_split", "mirror_valid")
-    force_extract = bool(args.force_extract or ds_cfg.get("force_extract", False))
-
-    if args.dry_run and not args.extract_on_dry_run:
-        existing_root = find_coco_root(extract_dir)
-        if existing_root is not None:
-            dataset_root = existing_root
-            dataset_info_str = f"{dataset_root} (sudah diekstrak)"
-        else:
-            zip_file = Path(zip_path)
-            if not zip_file.is_file():
-                raise FileNotFoundError(f"File zip dataset tidak ditemukan: {zip_file}")
-            dataset_root = extract_dir
-            dataset_info_str = f"{zip_file} -> akan diekstrak ke {extract_dir}"
-    else:
-        dataset_root, summary = prepare_dataset(
-            zip_path=zip_path,
-            extract_dir=extract_dir,
-            force_extract=force_extract,
-            ensure_test_split_mode=ensure_test_mode,
-        )
-        dataset_info_str = str(dataset_root)
-
-        # Helpful warning if user selected segmentation on bbox-only dataset
-        train_info = summary.get("train", {})
-        if model_spec.task == "segmentation" and not train_info.get("has_segmentation", False):
-            print(
-                "[PERINGATAN] Anda memilih model Instance Segmentation, tetapi anotasi `segmentation` "
-                "tidak ditemukan pada split train!"
-            )
-
-    # 3. Resolve stages (CLI `--stages` overrides YAML `stages`)
+    # 2. Resolve stages first so per-stage datasets can be validated & prepared cleanly
     defaults = config.get("defaults") or {}
     if args.stages:
         raw_stages = build_stages_from_cli(args.stages, args.transition, defaults)
@@ -812,6 +896,31 @@ def run_pipeline(args: argparse.Namespace) -> int:
         for idx, raw_st in enumerate(raw_stages, start=1)
     ]
 
+    # 3. Resolve global & per-stage datasets (supports Data A in stage 1 -> Data B in stage 2!)
+    ds_cfg = config.get("dataset") or {}
+    global_ds_spec: Dict[str, Any] = {
+        "zip_path": args.zip_path or ds_cfg.get("zip_path") or DEFAULT_ZIP_PATH,
+        "extract_dir": Path(args.dataset_dir or ds_cfg.get("extract_dir") or DEFAULT_EXTRACT_DIR).resolve(),
+        "ensure_test_split": ds_cfg.get("ensure_test_split", "mirror_valid"),
+        "force_extract": bool(args.force_extract or ds_cfg.get("force_extract", False)),
+    }
+
+    dataset_cache: Dict[Tuple[str, str, str, bool], Tuple[Path, str]] = {}
+    stage_dataset_roots: List[Path] = []
+    stage_dataset_descs: List[str] = []
+
+    for st in stages:
+        st_ds_spec = resolve_stage_dataset_spec(st, global_ds_spec)
+        st_root, st_desc = prepare_or_describe_dataset(
+            ds_spec=st_ds_spec,
+            model_spec=model_spec,
+            dry_run=args.dry_run,
+            extract_on_dry_run=args.extract_on_dry_run,
+            cache=dataset_cache,
+        )
+        stage_dataset_roots.append(st_root)
+        stage_dataset_descs.append(st_desc)
+
     # 4. Prepare run directory & W&B configuration
     if run_dir is None:
         base_runs_dir = Path(args.runs_dir or config.get("runs_dir") or "runs").resolve()
@@ -823,7 +932,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
     wandb_cfg = resolve_wandb_config(config, args, run_name=run_name)
 
-    print_pipeline_plan(run_dir, model_spec, dataset_info_str, stages, wandb_cfg)
+    print_pipeline_plan(run_dir, model_spec, stages, stage_dataset_descs, wandb_cfg)
 
     if args.dry_run:
         print("\n[DRY-RUN] Validasi selesai! Tidak ada training yang dijalankan.")
@@ -842,11 +951,15 @@ def run_pipeline(args: argparse.Namespace) -> int:
         "model": model_spec.key,
         "model_class": model_spec.class_name,
         "wandb": wandb_cfg,
-        "dataset": {
-            "zip_path": str(zip_path),
-            "dataset_root": str(dataset_root),
-            "ensure_test_split": ensure_test_mode,
+        "dataset_default": {
+            "zip_path": str(global_ds_spec["zip_path"]) if global_ds_spec["zip_path"] else None,
+            "extract_dir": str(global_ds_spec["extract_dir"]),
+            "ensure_test_split": global_ds_spec["ensure_test_split"],
         },
+        "stage_datasets": [
+            {"stage": st["name"], "dataset_root": str(root)}
+            for st, root in zip(stages, stage_dataset_roots)
+        ],
         "stages": stages,
     }
     with (run_dir / "resolved_config.yaml").open("w", encoding="utf-8") as f:
@@ -861,24 +974,26 @@ def run_pipeline(args: argparse.Namespace) -> int:
             "created_at": now_iso(),
             "model": model_spec.key,
             "model_class": model_spec.class_name,
-            "dataset_root": str(dataset_root),
+            "dataset_root": str(stage_dataset_roots[0]),
             "stages": [],
         }
         existing_by_name = {}
 
     # Build aligned stage state records
     stage_records: List[Dict[str, Any]] = []
-    for idx, st in enumerate(stages, start=1):
+    for idx, (st, st_ds_root) in enumerate(zip(stages, stage_dataset_roots), start=1):
         stage_dir = run_dir / f"stage_{idx:02d}_{st['name']}"
         prev_rec = existing_by_name.get(st["name"])
         if prev_rec is not None:
             rec = prev_rec
             rec["output_dir"] = str(stage_dir)
+            rec["dataset_root"] = str(st_ds_root)
         else:
             rec = {
                 "index": idx,
                 "name": st["name"],
                 "mode": st["mode"],
+                "dataset_root": str(st_ds_root),
                 "status": "pending",
                 "output_dir": str(stage_dir),
                 "best_checkpoint": None,
@@ -896,7 +1011,9 @@ def run_pipeline(args: argparse.Namespace) -> int:
     save_json(state_path, state)
 
     # 5. Execute stages sequentially
-    for idx, (st, rec) in enumerate(zip(stages, stage_records), start=1):
+    for idx, (st, rec, stage_dataset_root) in enumerate(
+        zip(stages, stage_records, stage_dataset_roots), start=1
+    ):
         stage_dir = Path(rec["output_dir"])
         stage_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1015,7 +1132,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
         train_kwargs = build_train_kwargs(
             stage_cfg=st,
-            dataset_dir=dataset_root,
+            dataset_dir=stage_dataset_root,
             stage_output_dir=stage_dir,
             target_epochs=target_epochs,
             resume_ckpt=resume_ckpt,
