@@ -1,0 +1,3 @@
+rfdetr[train]
+PyYAML>=6.0
+tqdm>=4.66

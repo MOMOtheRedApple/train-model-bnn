@@ -1,0 +1,78 @@
+# RF-DETR Automatic Multi-Stage Training
+
+Pipeline otomatis untuk mengekstrak dataset COCO dari file ZIP dan menjalankan training **RF-DETR** (Instance Segmentation maupun Object Detection) secara bertahap (**multi-stage**) tanpa perlu konfigurasi manual antar tahap.
+
+## Struktur Project
+
+- `config_stages.yaml` — Konfigurasi path dataset, default hyperparameter, dan daftar stage training.
+- `prepare_dataset.py` — Mengekstrak zip, mendeteksi struktur COCO (`Annotated 20261216/train` & `valid`), memvalidasi anotasi, serta otomatis membuat folder `test/` dari `valid/` (junction/symlink tanpa duplikasi file) agar kompatibel dengan RF-DETR.
+- `train_staged.py` — Script utama training multi-stage dengan menu pemilihan model interaktif, mode `finetune` & `resume`, serta pelacakan status (`pipeline_state.json`) untuk pemulihan jika training terhenti.
+- `requirements.txt` — Daftar dependensi Python.
+
+## 1. Instalasi
+
+Pastikan Python + PyTorch CUDA sudah siap (disarankan GPU NVIDIA), lalu pasang dependensi:
+
+```powershell
+pip install -r requirements.txt
+```
+
+## 2. Cara Menjalankan
+
+### A. Mode Interaktif (Pilih Ukuran Model Saat Dijalankan)
+
+Secara default `model: null` di `config_stages.yaml`, sehingga saat dijalankan akan muncul menu pilihan ukuran model (`seg-nano`, `seg-small`, `seg-medium`, `seg-large`, `seg-xlarge`, `seg-2xlarge`, atau varian deteksi):
+
+```powershell
+python train_staged.py
+```
+
+### B. Cek Rencana Training Terlebih Dahulu (`--dry-run`)
+
+Validasi konfigurasi, dataset, dan urutan seluruh stage tanpa memulai training:
+
+```powershell
+python train_staged.py --model seg-medium --dry-run
+```
+
+### C. Menentukan Model & Stage Cepat Lewat CLI
+
+Contoh otomatis menjalankan **Stage 1 (100 epoch) -> Stage 2 (50 epoch)**:
+
+- **Mode Fine-Tuning berantai** (Stage 2 memuat bobot terbaik `checkpoint_best_total.pth` dari Stage 1 dengan learning rate lebih kecil):
+  ```powershell
+  python train_staged.py --model seg-medium --stages 100,50 --transition finetune
+  ```
+
+- **Mode Resume berantai** (Stage 2 melanjutkan `last.ckpt` / `checkpoint.pth` dari Stage 1, termasuk optimizer, scheduler, dan hitungan epoch 100 -> 150):
+  ```powershell
+  python train_staged.py --model seg-medium --stages 100,50 --transition resume
+  ```
+
+### D. Kustomisasi Penuh via `config_stages.yaml`
+
+Anda bisa mencampur mode `fresh`, `finetune`, dan `resume` secara bebas pada tiap stage di `config_stages.yaml` (misalnya Stage 1: 100 epoch `fresh` -> Stage 2: 50 epoch `finetune` -> Stage 3: 30 epoch `resume`), lalu jalankan:
+
+```powershell
+python train_staged.py --config config_stages.yaml
+```
+
+## 3. Melanjutkan Pipeline yang Terhenti atau Menambah Stage Baru
+
+Setiap run menyimpan `pipeline_state.json` dan `resolved_config.yaml` di dalam `runs/<nama_run>/`. Jika PC mati di tengah jalan atau Anda ingin menambahkan Stage 3 di `config_stages.yaml`:
+
+```powershell
+python train_staged.py --resume-pipeline runs/<nama_run>
+```
+
+- Stage yang sudah `completed` akan otomatis dilewati.
+- Stage yang sempat terhenti akan otomatis dilanjutkan dari checkpoint terakhirnya.
+- Stage baru akan otomatis mengambil checkpoint dari stage sebelumnya.
+
+## 4. Ekstrak Dataset Secara Terpisah (Opsional)
+
+Jika ingin mengekstrak & memeriksa dataset terlebih dahulu sebelum training:
+
+```powershell
+python prepare_dataset.py --zip-path "C:\Users\62896\Downloads\OneDrive_2026-12-18.zip" --extract-dir dataset
+```

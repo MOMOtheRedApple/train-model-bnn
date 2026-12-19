@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+*.egg-info/
+
+# Datasets & Archives
+dataset/
+datasets/
+*.zip
+*.tar
+*.tar.gz
+
+# Training Outputs & Model Checkpoints
+runs/
+output/
+outputs/
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.engine
+*.safetensors
+wandb/
+mlruns/
+tensorboard/
+*.log
+
+# Environment & OS
+.env
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

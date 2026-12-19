@@ -1,0 +1,75 @@
+# ==============================================================================
+# Konfigurasi Multi-Stage Training RF-DETR
+# ==============================================================================
+# Biarkan `model: null` agar script menampilkan menu pilihan model saat dijalankan.
+# Atau isi langsung salah satu nilai berikut (bisa juga override via `--model`):
+#   Instance Segmentation : seg-nano | seg-small | seg-medium | seg-large | seg-xlarge | seg-2xlarge
+#   Object Detection      : nano | small | medium | base | large
+model: null
+
+# Folder induk untuk menyimpan seluruh hasil training (checkpoint, log, state)
+runs_dir: runs
+# Opsional: beri nama tetap untuk eksperimen (biarkan null untuk nama otomatis + timestamp)
+run_name: null
+
+# Pengaturan Dataset
+dataset:
+  zip_path: 'C:\Users\62896\Downloads\OneDrive_2026-12-18.zip'
+  extract_dir: dataset
+  force_extract: false
+  # Jika zip tidak punya folder `test/`, otomatis mirror dari `valid/` (tanpa menggandakan file)
+  # Pilihan: mirror_valid | skip
+  ensure_test_split: mirror_valid
+
+# Pengaturan default untuk semua stage (bisa dioverride di masing-masing stage)
+defaults:
+  batch_size: 4
+  grad_accum_steps: 4
+  lr: 1.0e-4
+  lr_encoder: 1.5e-4
+  weight_decay: 1.0e-4
+  warmup_epochs: 0.0
+  checkpoint_interval: 10
+  use_ema: true
+  early_stopping: false
+  early_stopping_patience: 10
+  num_workers: 2
+  # Biarkan resolution null agar otomatis memakai resolusi default masing-masing model
+  resolution: null
+  # Argumen tambahan apa pun yang didukung RF-DETR `.train(...)`
+  extra_train_args:
+    tensorboard: true
+    wandb: false
+
+# ==============================================================================
+# Daftar Tahapan (Stages) - Dijalankan Berurutan Secara Otomatis
+# ==============================================================================
+# Mode yang didukung pada tiap stage:
+#   - fresh    : Mulai dari pretrained COCO resmi (atau isi `pretrain_weights: path/ke/file.pth`).
+#   - finetune : Otomatis memuat bobot terbaik (`checkpoint_best_total.pth`) dari stage sebelumnya
+#                via `pretrain_weights`, lalu mulai sesi training baru (optimizer & LR baru).
+#   - resume   : Otomatis memuat checkpoint penuh (`last.ckpt` / `checkpoint.pth`) dari stage
+#                sebelumnya via `resume`, melanjutkan optimizer, scheduler, dan hitungan epoch.
+#                Dengan `epochs_mode: additional`, `epochs: 50` berarti +50 epoch tambahan.
+# ==============================================================================
+stages:
+  - name: stage1_initial
+    mode: fresh
+    epochs: 100
+    lr: 1.0e-4
+    lr_encoder: 1.5e-4
+
+  - name: stage2_finetune
+    mode: finetune
+    epochs: 50
+    lr: 5.0e-5
+    lr_encoder: 5.0e-5
+    # Opsional: bisa ubah `batch_size`, `early_stopping: true`, atau `source_stage: stage1_initial`
+    # Opsional: ganti `mode: resume` dan `epochs_mode: additional` jika ingin melanjutkan
+    #           optimizer/scheduler dari `last.ckpt` stage1 (total menjadi 100 + 50 = 150 epoch).
+
+  # Contoh Stage 3 (opsional - hapus tanda komentar `#` jika ingin mengaktifkan):
+  # - name: stage3_resume_extra
+  #   mode: resume
+  #   epochs: 30
+  #   epochs_mode: additional   # additional = tambah 30 epoch dari stage sebelumnya; total = target epoch total
