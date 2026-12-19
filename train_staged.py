@@ -20,6 +20,7 @@ import argparse
 import copy
 import gc
 import json
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -340,8 +341,141 @@ def print_environment_info() -> None:
         version = getattr(rfdetr, "__version__", "unknown")
         print(f"rfdetr  : {version}")
     except ImportError:
-        print('rfdetr  : Belum terpasang (install via: pip install "rfdetr[train]")')
+        print('rfdetr  : Belum terpasang (install via: pip install "rfdetr[train,loggers]")')
+
+    try:
+        import wandb
+
+        w_ver = getattr(wandb, "__version__", "unknown")
+        has_key = bool(os.environ.get("WANDB_API_KEY") or getattr(wandb.api, "api_key", None))
+        auth_status = "sudah login" if has_key else "belum login (jalankan `wandb login`)"
+        print(f"wandb   : {w_ver} ({auth_status})")
+    except ImportError:
+        print("wandb   : Belum terpasang (install via: pip install wandb)")
     print("-" * 72)
+
+
+def cleanup_wandb_run() -> None:
+    """Ensure any active W&B run is cleanly finalized before moving to the next stage."""
+    try:
+        import wandb
+
+        if getattr(wandb, "run", None) is not None:
+            wandb.finish()
+    except Exception:
+        pass
+
+
+def ensure_wandb_ready(wandb_cfg: Dict[str, Any], cli_api_key: Optional[str] = None) -> None:
+    """Validate that `wandb` is installed and authenticated when enabled."""
+    if not wandb_cfg.get("enabled"):
+        return
+
+    mode = str(wandb_cfg.get("mode", "online")).strip().lower()
+    if mode == "disabled":
+        return
+
+    try:
+        import wandb
+    except ImportError as exc:
+        raise ImportError(
+            "W&B diaktifkan, tetapi package `wandb` belum terpasang.\n"
+            "Install dengan perintah:\n"
+            '    pip install wandb "rfdetr[loggers]"'
+        ) from exc
+
+    if cli_api_key:
+        os.environ["WANDB_API_KEY"] = cli_api_key
+
+    if mode == "offline":
+        print("[W&B] Mode offline aktif (log disimpan lokal di folder `wandb/`).")
+        return
+
+    api_key = os.environ.get("WANDB_API_KEY") or getattr(wandb.api, "api_key", None)
+    if api_key:
+        if cli_api_key:
+            wandb.login(key=cli_api_key, relogin=True)
+        print("[W&B] Autentikasi W&B terdeteksi dan siap digunakan.")
+        return
+
+    if sys.stdin.isatty():
+        print("\n[W&B] Anda belum login ke Weights & Biases.")
+        print("      Dapatkan API key di: https://wandb.ai/authorize")
+        wandb.login()
+    else:
+        raise RuntimeError(
+            "W&B aktif dalam mode online, tetapi Anda belum login.\n"
+            "Jalankan `wandb login` terlebih dahulu atau set environment variable `WANDB_API_KEY` "
+            "(atau gunakan `--wandb-mode offline` / `--no-wandb`)."
+        )
+
+
+def configure_wandb_env_for_stage(
+    wandb_cfg: Dict[str, Any],
+    model_spec: ModelSpec,
+    stage_cfg: Dict[str, Any],
+) -> None:
+    """Propagate W&B group, entity, mode, and tags via standard W&B environment variables."""
+    if not wandb_cfg.get("enabled"):
+        return
+
+    mode = str(wandb_cfg.get("mode", "online")).strip().lower()
+    os.environ["WANDB_MODE"] = mode
+
+    if wandb_cfg.get("entity"):
+        os.environ["WANDB_ENTITY"] = str(wandb_cfg["entity"])
+
+    if wandb_cfg.get("group"):
+        os.environ["WANDB_RUN_GROUP"] = str(wandb_cfg["group"])
+
+    tags: List[str] = []
+    for t in wandb_cfg.get("tags") or []:
+        t_str = str(t).strip()
+        if t_str and t_str not in tags:
+            tags.append(t_str)
+    for auto_tag in (model_spec.key, model_spec.task, stage_cfg["mode"]):
+        if auto_tag not in tags:
+            tags.append(auto_tag)
+    if tags:
+        os.environ["WANDB_TAGS"] = ",".join(tags)
+
+
+def resolve_wandb_config(
+    config: Dict[str, Any],
+    args: argparse.Namespace,
+    run_name: str,
+) -> Dict[str, Any]:
+    """Merge YAML `wandb:` section with CLI overrides."""
+    raw = copy.deepcopy(config.get("wandb") or {})
+
+    # Backwards-compatible fallback if user set `wandb: true` inside `defaults.extra_train_args`
+    default_extra = (config.get("defaults") or {}).get("extra_train_args") or {}
+    enabled_default = bool(raw.get("enabled", default_extra.get("wandb", True)))
+
+    if args.wandb is True:
+        enabled = True
+    elif args.wandb is False:
+        enabled = False
+    else:
+        enabled = enabled_default
+
+    mode = str(args.wandb_mode or raw.get("mode") or "online").strip().lower()
+    if mode == "disabled":
+        enabled = False
+
+    project = args.wandb_project or raw.get("project") or "rfdetr-bnn-seg"
+    entity = args.wandb_entity or raw.get("entity")
+    group = args.wandb_group or raw.get("group") or run_name
+    tags = list(raw.get("tags") or [])
+
+    return {
+        "enabled": enabled,
+        "project": project,
+        "entity": entity,
+        "group": group,
+        "tags": tags,
+        "mode": mode,
+    }
 
 
 def cleanup_gpu_memory() -> None:
@@ -469,6 +603,9 @@ def build_train_kwargs(
     stage_output_dir: Path,
     target_epochs: int,
     resume_ckpt: Optional[Path],
+    wandb_cfg: Dict[str, Any],
+    stage_idx: int,
+    run_name: str,
 ) -> Dict[str, Any]:
     kwargs: Dict[str, Any] = {
         "dataset_dir": str(dataset_dir),
@@ -486,6 +623,16 @@ def build_train_kwargs(
         if val is not None:
             kwargs[key] = val
 
+    # Apply centralized W&B settings (per-stage `run` or `project` still allowed to override)
+    if wandb_cfg.get("enabled"):
+        kwargs["wandb"] = True
+        kwargs.setdefault("project", wandb_cfg["project"])
+        kwargs.setdefault("run", f"{run_name}_s{stage_idx:02d}_{stage_cfg['name']}")
+    else:
+        kwargs["wandb"] = False
+        kwargs.pop("project", None)
+        kwargs.pop("run", None)
+
     if resume_ckpt is not None:
         kwargs["resume"] = str(resume_ckpt)
 
@@ -497,6 +644,7 @@ def print_pipeline_plan(
     model_spec: ModelSpec,
     dataset_info_str: str,
     stages: List[Dict[str, Any]],
+    wandb_cfg: Dict[str, Any],
 ) -> None:
     print("\n" + "=" * 72)
     print("RENCANA STAGED TRAINING RF-DETR")
@@ -504,6 +652,14 @@ def print_pipeline_plan(
     print(f"Run Directory : {run_dir}")
     print(f"Model         : {model_spec.key} ({model_spec.class_name}, task={model_spec.task})")
     print(f"Dataset       : {dataset_info_str}")
+    if wandb_cfg.get("enabled"):
+        entity_part = f", entity={wandb_cfg['entity']}" if wandb_cfg.get("entity") else ""
+        print(
+            f"W&B Logging   : AKTIF (project={wandb_cfg['project']}{entity_part}, "
+            f"group={wandb_cfg['group']}, mode={wandb_cfg['mode']})"
+        )
+    else:
+        print("W&B Logging   : NONAKTIF")
     print(f"Total Stages  : {len(stages)}")
     print("-" * 72)
 
@@ -546,6 +702,10 @@ def print_pipeline_plan(
         print(f"    Sumber     : {source_desc}")
         print(f"    Epochs     : {epoch_desc}")
         print(f"    Hyperparam : batch_size={bs}, grad_accum={ga}, lr={lr}, lr_encoder={lr_enc}, res={res}")
+        if wandb_cfg.get("enabled"):
+            wb_run = st.get("run") or f"{run_dir.name}_s{idx:02d}_{st['name']}"
+            wb_proj = st.get("project") or wandb_cfg["project"]
+            print(f"    W&B Run    : project={wb_proj}, run={wb_run}")
     print("=" * 72)
 
 
@@ -635,30 +795,36 @@ def run_pipeline(args: argparse.Namespace) -> int:
         for idx, raw_st in enumerate(raw_stages, start=1)
     ]
 
-    # 4. Prepare run directory
+    # 4. Prepare run directory & W&B configuration
     if run_dir is None:
         base_runs_dir = Path(args.runs_dir or config.get("runs_dir") or "runs").resolve()
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         run_name = args.run_name or config.get("run_name") or f"rfdetr_{model_spec.key}_{timestamp}"
         run_dir = base_runs_dir / run_name
+    else:
+        run_name = run_dir.name
 
-    print_pipeline_plan(run_dir, model_spec, dataset_info_str, stages)
+    wandb_cfg = resolve_wandb_config(config, args, run_name=run_name)
+
+    print_pipeline_plan(run_dir, model_spec, dataset_info_str, stages, wandb_cfg)
 
     if args.dry_run:
         print("\n[DRY-RUN] Validasi selesai! Tidak ada training yang dijalankan.")
         print("Jalankan kembali tanpa `--dry-run` untuk memulai training otomatis.")
         return 0
 
-    # Import RF-DETR model class before creating run artifacts so missing package fails cleanly
+    # Validate W&B and RF-DETR before creating run artifacts
+    ensure_wandb_ready(wandb_cfg, cli_api_key=args.wandb_key)
     model_cls = import_rfdetr_model_class(model_spec)
 
     run_dir.mkdir(parents=True, exist_ok=True)
     state_path = run_dir / "pipeline_state.json"
 
-    # Save resolved config snapshot for reproducibility
+    # Save resolved config snapshot for reproducibility (never stores secrets/API keys)
     resolved_snapshot = {
         "model": model_spec.key,
         "model_class": model_spec.class_name,
+        "wandb": wandb_cfg,
         "dataset": {
             "zip_path": str(zip_path),
             "dataset_root": str(dataset_root),
@@ -836,7 +1002,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
             stage_output_dir=stage_dir,
             target_epochs=target_epochs,
             resume_ckpt=resume_ckpt,
+            wandb_cfg=wandb_cfg,
+            stage_idx=idx,
+            run_name=run_name,
         )
+
+        configure_wandb_env_for_stage(wandb_cfg, model_spec, st)
 
         print(f"[Init]  {model_spec.class_name}({init_kwargs})")
         print(f"[Train] Parameter: {json.dumps(train_kwargs, indent=2)}")
@@ -844,6 +1015,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
         rec["status"] = "running"
         rec["started_at"] = now_iso()
         rec["target_total_epochs"] = target_epochs
+        if wandb_cfg.get("enabled"):
+            rec["wandb_project"] = train_kwargs.get("project")
+            rec["wandb_run"] = train_kwargs.get("run")
+            rec["wandb_group"] = wandb_cfg.get("group")
         state["updated_at"] = now_iso()
         save_json(state_path, state)
 
@@ -866,6 +1041,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             )
             return 1
         finally:
+            cleanup_wandb_run()
             if model is not None:
                 del model
             cleanup_gpu_memory()
@@ -977,6 +1153,50 @@ def parse_args() -> argparse.Namespace:
         "--extract-on-dry-run",
         action="store_true",
         help="Ikut mengekstrak dataset saat menjalankan `--dry-run`.",
+    )
+    parser.add_argument(
+        "--wandb",
+        dest="wandb",
+        action="store_true",
+        default=None,
+        help="Aktifkan logging Weights & Biases (override YAML).",
+    )
+    parser.add_argument(
+        "--no-wandb",
+        dest="wandb",
+        action="store_false",
+        help="Nonaktifkan logging Weights & Biases (override YAML).",
+    )
+    parser.add_argument(
+        "--wandb-project",
+        type=str,
+        default=None,
+        help="Nama project Weights & Biases (default dari YAML / rfdetr-bnn-seg).",
+    )
+    parser.add_argument(
+        "--wandb-entity",
+        type=str,
+        default=None,
+        help="Nama entity/team Weights & Biases (opsional).",
+    )
+    parser.add_argument(
+        "--wandb-group",
+        type=str,
+        default=None,
+        help="Nama group W&B untuk mengelompokkan semua stage dalam satu eksperimen.",
+    )
+    parser.add_argument(
+        "--wandb-mode",
+        type=str,
+        choices=("online", "offline", "disabled"),
+        default=None,
+        help="Mode W&B: online (sync real-time), offline (lokal), atau disabled.",
+    )
+    parser.add_argument(
+        "--wandb-key",
+        type=str,
+        default=None,
+        help="API key W&B opsional untuk login langsung (tidak disimpan ke file config/state).",
     )
     return parser.parse_args()
 

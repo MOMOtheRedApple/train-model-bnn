@@ -12,6 +12,19 @@ runs_dir: runs
 # Opsional: beri nama tetap untuk eksperimen (biarkan null untuk nama otomatis + timestamp)
 run_name: null
 
+# ==============================================================================
+# Integrasi Weights & Biases (W&B) untuk Pemantauan Training Real-Time
+# ==============================================================================
+# Sebelum mulai, login sekali dengan: `wandb login` (atau set env `WANDB_API_KEY`).
+# Setiap stage otomatis masuk ke `group` yang sama agar mudah dibandingkan di dashboard W&B.
+wandb:
+  enabled: true
+  project: rfdetr-bnn-seg
+  entity: null           # Opsional: username/team W&B Anda (biarkan null untuk akun default)
+  group: null            # Opsional: otomatis menggunakan `run_name` agar semua stage terkelompok
+  tags: []               # Opsional: tag tambahan (model, task, & mode stage ditambahkan otomatis)
+  mode: online           # online | offline | disabled
+
 # Pengaturan Dataset
 dataset:
   zip_path: 'C:\Users\62896\Downloads\OneDrive_2026-12-18.zip'
@@ -39,7 +52,6 @@ defaults:
   # Argumen tambahan apa pun yang didukung RF-DETR `.train(...)`
   extra_train_args:
     tensorboard: true
-    wandb: false
 
 # ==============================================================================
 # Daftar Tahapan (Stages) - Dijalankan Berurutan Secara Otomatis

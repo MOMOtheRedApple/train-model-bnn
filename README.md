@@ -9,13 +9,36 @@ Pipeline otomatis untuk mengekstrak dataset COCO dari file ZIP dan menjalankan t
 - `train_staged.py` — Script utama training multi-stage dengan menu pemilihan model interaktif, mode `finetune` & `resume`, serta pelacakan status (`pipeline_state.json`) untuk pemulihan jika training terhenti.
 - `requirements.txt` — Daftar dependensi Python.
 
-## 1. Instalasi
+## 1. Instalasi & Login Weights & Biases (W&B)
 
 Pastikan Python + PyTorch CUDA sudah siap (disarankan GPU NVIDIA), lalu pasang dependensi:
 
 ```powershell
 pip install -r requirements.txt
 ```
+
+Login ke akun Weights & Biases Anda (cukup sekali per mesin — ambil API key di https://wandb.ai/authorize):
+
+```powershell
+wandb login
+```
+
+Atau menggunakan environment variable:
+
+```powershell
+$env:WANDB_API_KEY="api_key_anda_disini"
+```
+
+Secara default, W&B sudah aktif di `config_stages.yaml` (`wandb.enabled: true`, `project: rfdetr-bnn-seg`). Setiap stage (`stage1`, `stage2`, dst.) akan otomatis:
+- Tercatat sebagai run terpisah dengan nama rapi (mis. `<run_name>_s01_stage1_initial`, `<run_name>_s02_stage2_finetune`).
+- Dikelompokkan dalam satu **W&B Group** yang sama agar grafik loss & mAP antar stage mudah dibandingkan.
+- Ditutup dengan rapi (`wandb.finish()`) saat berpindah ke stage berikutnya.
+
+Opsi CLI terkait W&B:
+- Ubah nama project: `--wandb-project nama-project-anda`
+- Ubah entity/team: `--wandb-entity nama-team`
+- Mode offline (sync belakangan): `--wandb-mode offline`
+- Matikan W&B sementara: `--no-wandb`
 
 ## 2. Cara Menjalankan
 
