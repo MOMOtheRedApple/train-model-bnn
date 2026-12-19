@@ -11,11 +11,25 @@ Pipeline otomatis untuk mengekstrak dataset COCO dari file ZIP dan menjalankan t
 
 ## 1. Instalasi & Login Weights & Biases (W&B)
 
-Pastikan Python + PyTorch CUDA sudah siap (disarankan GPU NVIDIA), lalu pasang dependensi:
+### A. Instalasi Dependensi
+
+> **Catatan GPU (NVIDIA CUDA):** Di PC/server Windows atau Linux yang masih baru, **pasang PyTorch versi CUDA terlebih dahulu** sebelum menjalankan `requirements.txt` agar tidak terpasang versi CPU-only.
 
 ```powershell
+# 1. Install PyTorch CUDA (sesuaikan cu121 / cu124 / cu126 dengan versi CUDA driver NVIDIA Anda)
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+
+# 2. Install dependensi proyek
 pip install -r requirements.txt
 ```
+
+- Jika menggunakan **Google Colab / Kaggle / RunPod** (yang sudah memiliki PyTorch CUDA), Anda bisa langsung menjalankan langkah ke-2 (`pip install -r requirements.txt`).
+- Isi `requirements.txt` sengaja ringkas karena `rfdetr[train,loggers]` otomatis menarik seluruh dependensi utamanya (`torch`, `torchvision`, `lightning`, `supervision`, `pycocotools`, `albumentations`, `tensorboard`, `wandb`, `pillow`, `numpy`, dll.).
+- **Opsional (untuk export model setelah training):**
+  - Export ONNX: `pip install "rfdetr[onnx]"`
+  - Export TensorRT: `pip install "rfdetr[tensorrt]"`
+
+### B. Login Weights & Biases (W&B)
 
 Login ke akun Weights & Biases Anda (cukup sekali per mesin — ambil API key di https://wandb.ai/authorize):
 
