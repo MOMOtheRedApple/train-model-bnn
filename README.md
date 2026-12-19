@@ -72,6 +72,11 @@ Contoh otomatis menjalankan **Stage 1 (100 epoch) -> Stage 2 (50 epoch)**:
   python train_staged.py --model seg-medium --stages 100,50 --transition resume
   ```
 
+- **Mode Fresh berantai / Eksperimen Independen dari Awal** (contoh: jalankan training 50 epoch dari awal, lalu otomatis lanjut training 100 epoch dari awal lagi — keduanya tetap masuk W&B Group yang sama agar mudah dibandingkan):
+  ```powershell
+  python train_staged.py --model seg-medium --stages 50,100 --transition fresh
+  ```
+
 ### D. Kustomisasi Penuh via `config_stages.yaml`
 
 Anda bisa mencampur mode `fresh`, `finetune`, dan `resume` secara bebas pada tiap stage di `config_stages.yaml` (misalnya Stage 1: 100 epoch `fresh` -> Stage 2: 50 epoch `finetune` -> Stage 3: 30 epoch `resume`), lalu jalankan:

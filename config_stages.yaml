@@ -85,3 +85,12 @@ stages:
   #   mode: resume
   #   epochs: 30
   #   epochs_mode: additional   # additional = tambah 30 epoch dari stage sebelumnya; total = target epoch total
+
+  # Catatan: Jika ingin menjalankan beberapa eksperimen DARI AWAL SEMUA (misal 50 ep lalu 100 ep,
+  # tidak melanjutkan training sebelumnya), cukup set semua stage ke `mode: fresh`:
+  #   - name: exp_50ep
+  #     mode: fresh
+  #     epochs: 50
+  #   - name: exp_100ep
+  #     mode: fresh
+  #     epochs: 100

@@ -347,12 +347,24 @@ def print_environment_info() -> None:
         import wandb
 
         w_ver = getattr(wandb, "__version__", "unknown")
-        has_key = bool(os.environ.get("WANDB_API_KEY") or getattr(wandb.api, "api_key", None))
+        has_key = _has_wandb_credentials(wandb)
         auth_status = "sudah login" if has_key else "belum login (jalankan `wandb login`)"
         print(f"wandb   : {w_ver} ({auth_status})")
     except ImportError:
         print("wandb   : Belum terpasang (install via: pip install wandb)")
     print("-" * 72)
+
+
+def _has_wandb_credentials(wandb_module: Any) -> bool:
+    """Check whether W&B credentials are already configured without triggering prompts."""
+    if os.environ.get("WANDB_API_KEY"):
+        return True
+    try:
+        return bool(wandb_module.login(prompt=False))
+    except TypeError:
+        return bool(getattr(getattr(wandb_module, "api", None), "api_key", None))
+    except Exception:
+        return False
 
 
 def cleanup_wandb_run() -> None:
@@ -391,8 +403,7 @@ def ensure_wandb_ready(wandb_cfg: Dict[str, Any], cli_api_key: Optional[str] = N
         print("[W&B] Mode offline aktif (log disimpan lokal di folder `wandb/`).")
         return
 
-    api_key = os.environ.get("WANDB_API_KEY") or getattr(wandb.api, "api_key", None)
-    if api_key:
+    if _has_wandb_credentials(wandb):
         if cli_api_key:
             wandb.login(key=cli_api_key, relogin=True)
         print("[W&B] Autentikasi W&B terdeteksi dan siap digunakan.")
@@ -511,8 +522,14 @@ def build_stages_from_cli(
         if epochs_val <= 0:
             raise ValueError(f"Jumlah epoch harus > 0, ditemukan: {epochs_val}")
 
-        if idx == 1:
+        if transition_mode == "fresh":
             stage_cfg: Dict[str, Any] = {
+                "name": f"stage{idx}_fresh_{epochs_val}ep",
+                "mode": "fresh",
+                "epochs": epochs_val,
+            }
+        elif idx == 1:
+            stage_cfg = {
                 "name": f"stage{idx}_initial_{epochs_val}ep",
                 "mode": "fresh",
                 "epochs": epochs_val,
@@ -1122,9 +1139,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--transition",
         type=str,
-        choices=("finetune", "resume"),
+        choices=("finetune", "resume", "fresh"),
         default="finetune",
-        help="Mode transisi antar stage saat memakai `--stages` (default: finetune).",
+        help="Mode antar stage saat memakai `--stages`: finetune, resume, atau fresh (semua mulai dari awal).",
     )
     parser.add_argument(
         "--run-name",
